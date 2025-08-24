@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Ping Pong ELO Tracker</title>
+  <!-- Tailwind CSS for quick styling -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css">
+</head>
+<body class="bg-gray-100 p-4">
+<div class="max-w-3xl mx-auto">
+  <h1 class="text-3xl font-bold mb-4">Ping Pong ELO Leaderboard</h1>
+  <div id="authStatus" class="mb-4 text-sm text-gray-500">Signing in...</div>
+
+  <!-- Add player form -->
+  <div class="bg-white p-4 rounded shadow mb-4">
+    <h2 class="text-xl font-semibold mb-2">Add Player</h2>
+    <div class="flex space-x-2">
+      <input id="newPlayerName" class="border p-2 flex-grow" placeholder="Player name">
+      <button id="addPlayerBtn" class="bg-blue-500 text-white px-4 py-2 rounded">Add Player</button>
+    </div>
+  </div>
+
+  <!-- Record match form -->
+  <div class="bg-white p-4 rounded shadow mb-4">
+    <h2 class="text-xl font-semibold mb-2">Record Match</h2>
+    <div class="grid grid-cols-2 gap-2">
+      <select id="player1Select" class="border p-2"></select>
+      <select id="player2Select" class="border p-2"></select>
+      <input id="score1Input" type="number" min="0" class="border p-2" placeholder="Player 1 score">
+      <input id="score2Input" type="number" min="0" class="border p-2" placeholder="Player 2 score">
+    </div>
+    <button id="recordMatchBtn" class="mt-2 bg-green-500 text-white px-4 py-2 rounded">Record Match</button>
+  </div>
+
+  <!-- Leaderboard table -->
+  <div class="bg-white p-4 rounded shadow mb-4">
+    <h2 class="text-xl font-semibold mb-2">Leaderboard</h2>
+    <table class="min-w-full table-fixed" id="leaderboardTable">
+      <thead>
+        <tr class="bg-gray-200">
+          <th class="px-4 py-2 w-2/3 text-left">Player</th>
+          <th class="px-4 py-2 w-1/3 text-right">ELO</th>
+        </tr>
+      </thead>
+      <tbody id="leaderboardBody"></tbody>
+    </table>
+  </div>
+
+  <!-- Match history table -->
+  <div class="bg-white p-4 rounded shadow">
+    <h2 class="text-xl font-semibold mb-2">Match History</h2>
+    <table class="min-w-full table-fixed" id="historyTable">
+      <thead>
+        <tr class="bg-gray-200">
+          <th class="px-4 py-2">Date</th>
+          <th class="px-4 py-2">Result</th>
+          <th class="px-4 py-2">Rating Δ</th>
+        </tr>
+      </thead>
+      <tbody id="historyBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Firebase and application logic -->
+<script type="module">
+  import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+  import { getFirestore, collection, addDoc, doc, updateDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+  import { getAuth, signInAnonymously, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+
+  // TODO: replace with your actual Firebase project configuration
+  const firebaseConfig = {
+    apiKey: "AIzaSyDc0y-5ew0zpqJC5wVqLcUfhqN25-Xg4-s",
+    authDomain: "pingpongelo-91935.firebaseapp.com",
+    projectId: "pingpongelo-91935",
+    storageBucket: "pingpongelo-91935.firebasestorage.app",
+    messagingSenderId: "642871331239",
+    appId: "1:642871331239:web:dd50dc5f6959d6bc1e4e82"
+  };
+
+  // Initialize Firebase services
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  const auth = getAuth(app);
+
+  // Sign in anonymously so users don't need to create accounts
+  signInAnonymously(auth).catch((error) => {
+    console.error('Authentication error:', error);
+    document.getElementById('authStatus').textContent = 'Auth error: ' + error.message;
+  });
+
+  onAuthStateChanged(auth, (user) => {
+    if (user) {
+      document.getElementById('authStatus').textContent = 'Signed in anonymously.';
+      initializeListeners();
+    } else {
+      document.getElementById('authStatus').textContent = 'Signed out.';
+    }
+  });
+
+  // Local cache of players
+  let players = {};
+
+  // Set up listeners for Firestore collections
+  function initializeListeners() {
+    // Listen for changes to the players collection
+    const playersCol = collection(db, 'players');
+    onSnapshot(playersCol, (snapshot) => {
+      players = {};
+      snapshot.forEach((docSnap) => {
+        players[docSnap.id] = {
+          name: docSnap.data().name,
+          elo: docSnap.data().elo
+        };
+      });
+      updateLeaderboard();
+      updatePlayerSelects();
+    });
+
+    // Listen for changes to the matches collection
+    const matchesCol = collection(db, 'matches');
+    onSnapshot(matchesCol, (snapshot) => {
+      const matches = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        matches.push({ id: docSnap.id, ...data });
+      });
+      // Sort most recent first
+      matches.sort((a, b) => {
+        const ta = a.timestamp ? a.timestamp.toDate() : new Date(0);
+        const tb = b.timestamp ? b.timestamp.toDate() : new Date(0);
+        return tb - ta;
+      });
+      updateHistory(matches);
+    });
+  }
+
+  // Render the leaderboard table
+  function updateLeaderboard() {
+    const tbody = document.getElementById('leaderboardBody');
+    tbody.innerHTML = '';
+    // Sort players by descending ELO
+    const sorted = Object.entries(players).sort(([, a], [, b]) => b.elo - a.elo);
+    sorted.forEach(([id, { name, elo }]) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td class="border px-4 py-2">' + name + '</td>' +
+        '<td class="border px-4 py-2 text-right">' + elo.toFixed(0) + '</td>';
+      tbody.appendChild(tr);
+    });
+  }
+
+  // Update the dropdowns for selecting players
+  function updatePlayerSelects() {
+    const p1 = document.getElementById('player1Select');
+    const p2 = document.getElementById('player2Select');
+    p1.innerHTML = '';
+    p2.innerHTML = '';
+    Object.entries(players).forEach(([id, { name }]) => {
+      const opt1 = document.createElement('option');
+      opt1.value = id;
+      opt1.textContent = name;
+      const opt2 = opt1.cloneNode(true);
+      p1.appendChild(opt1);
+      p2.appendChild(opt2);
+    });
+  }
+
+  // Render the match history table
+  function updateHistory(matches) {
+    const tbody = document.getElementById('historyBody');
+    tbody.innerHTML = '';
+    matches.forEach((match) => {
+      const tr = document.createElement('tr');
+      const date = match.timestamp ? match.timestamp.toDate() : new Date();
+      const dateStr = date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
+      const winnerName = players[match.winner]?.name || match.winner;
+      const loserName = players[match.loser]?.name || match.loser;
+      const result = `${winnerName} ${match.winnerScore} — ${match.loserScore} ${loserName}`;
+      const delta = `${match.ratingChangeWinner >= 0 ? '+' : ''}${match.ratingChangeWinner.toFixed(1)} / ${match.ratingChangeLoser.toFixed(1)}`;
+      tr.innerHTML =
+        '<td class="border px-4 py-2">' + dateStr + '</td>' +
+        '<td class="border px-4 py-2">' + result + '</td>' +
+        '<td class="border px-4 py-2 text-right">' + delta + '</td>';
+      tbody.appendChild(tr);
+    });
+  }
+
+  // Add a new player to Firestore
+  document.getElementById('addPlayerBtn').addEventListener('click', async () => {
+    const nameInput = document.getElementById('newPlayerName');
+    const name = nameInput.value.trim();
+    if (!name) return;
+    await addDoc(collection(db, 'players'), { name, elo: 1000 });
+    nameInput.value = '';
+  });
+
+  // Record a match and update ELO ratings
+  document.getElementById('recordMatchBtn').addEventListener('click', async () => {
+    const p1Id = document.getElementById('player1Select').value;
+    const p2Id = document.getElementById('player2Select').value;
+    const s1 = parseInt(document.getElementById('score1Input').value, 10);
+    const s2 = parseInt(document.getElementById('score2Input').value, 10);
+    // Validate input
+    if (!p1Id || !p2Id || isNaN(s1) || isNaN(s2) || p1Id === p2Id || s1 === s2) {
+      alert('Select two different players and provide different scores.');
+      return;
+    }
+    let winnerId, loserId, winnerScore, loserScore;
+    if (s1 > s2) {
+      winnerId = p1Id; winnerScore = s1;
+      loserId = p2Id; loserScore = s2;
+    } else {
+      winnerId = p2Id; winnerScore = s2;
+      loserId = p1Id; loserScore = s1;
+    }
+    const winner = players[winnerId];
+    const loser = players[loserId];
+    const expectedWinner = 1 / (1 + Math.pow(10, (loser.elo - winner.elo) / 400));
+    const expectedLoser = 1 / (1 + Math.pow(10, (winner.elo - loser.elo) / 400));
+    const margin = (winnerScore - loserScore) / Math.max(1, (winnerScore + loserScore));
+    const k = 32;
+    const changeWinner = k * margin * (1 - expectedWinner);
+    const changeLoser = k * margin * (0 - expectedLoser);
+    // Update player ratings in Firestore
+    await updateDoc(doc(db, 'players', winnerId), { elo: winner.elo + changeWinner });
+    await updateDoc(doc(db, 'players', loserId), { elo: loser.elo + changeLoser });
+    // Record the match in the matches collection
+    await addDoc(collection(db, 'matches'), {
+      winner: winnerId,
+      loser: loserId,
+      winnerScore,
+      loserScore,
+      ratingChangeWinner: changeWinner,
+      ratingChangeLoser: changeLoser,
+      timestamp: new Date()
+    });
+    // Reset score inputs
+    document.getElementById('score1Input').value = '';
+    document.getElementById('score2Input').value = '';
+  });
+</script>
+</body>
+</html>
